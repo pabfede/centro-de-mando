@@ -3,6 +3,32 @@
     "expo@claude-plugins-official": true
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);const f=(j.tool_input&&j.tool_input.file_path)||'';if(require('path').basename(f)==='.env'){process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'Editing .env is blocked by a safety hook.'}}));}}catch(e){}});\"",
+            "timeout": 10,
+            "statusMessage": "Checking for .env edits..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{let f='';try{const j=JSON.parse(d);f=(j.tool_input&&j.tool_input.file_path)||'';}catch(e){}if(!/\\.(ts|tsx)$/.test(f)){return;}const {execSync}=require('child_process');try{execSync('npx tsc --noEmit',{cwd:process.env.CLAUDE_PROJECT_DIR||process.cwd(),stdio:['ignore','pipe','pipe'],timeout:55000});}catch(e){const out=((e.stdout||'')+(e.stderr||'')).toString().slice(0,4000);process.stdout.write(JSON.stringify({decision:'block',reason:'TypeScript errors after this edit:\\n'+out}));}});\"",
+            "timeout": 60,
+            "statusMessage": "Running tsc --noEmit..."
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

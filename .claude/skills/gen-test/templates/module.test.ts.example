@@ -1,0 +1,44 @@
+// Example pattern for testing a src/features/*/api.ts style module (plain
+// async functions that call `supabase` from src/lib/supabase.ts).
+//
+// CRITICAL: jest.mock() factories are hoisted above `const` declarations.
+// Build the mock object fully INSIDE the factory — never reference an outer
+// `const` from it, even one named "mockSomething". Referencing an outer
+// const silently resolves to `undefined` at mock-creation time (not a
+// thrown error), which is a nasty one to debug.
+//
+// To get the mock instance back for assertions (e.g. `expect(client.insert)...`),
+// import the (now-mocked) module itself afterward — that's a safe, supported
+// pattern, unlike closing over an outer const from inside the factory.
+
+jest.mock('../../lib/supabase', () => {
+  const { createSupabaseMock } = require('../../../.claude/skills/gen-test/templates/supabase-mock');
+  return { supabase: createSupabaseMock({ data: /* happy-path fixture */ [], error: null }) };
+});
+
+import { supabase } from '../../lib/supabase';
+// import { theFunctionUnderTest } from './api';
+
+const mockClient = supabase as any;
+
+describe('REPLACE_ME module', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('happy path', async () => {
+    // const result = await theFunctionUnderTest(...);
+    // expect(result).toEqual(...);
+    expect(mockClient.from).toBeDefined();
+  });
+
+  it('error path — re-mock with a different result per test using jest.resetModules + jest.doMock', async () => {
+    jest.resetModules();
+    jest.doMock('../../lib/supabase', () => {
+      const { createSupabaseMock } = require('../../../.claude/skills/gen-test/templates/supabase-mock');
+      return { supabase: createSupabaseMock({ data: null, error: new Error('boom') }) };
+    });
+    // const { theFunctionUnderTest: fnWithError } = require('./api');
+    // await expect(fnWithError()).rejects.toThrow('boom');
+  });
+});

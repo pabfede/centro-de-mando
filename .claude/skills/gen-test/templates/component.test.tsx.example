@@ -1,0 +1,23 @@
+// Example pattern for testing a presentational component.
+//
+// CRITICAL: in this project's @testing-library/react-native version (14.x,
+// React 19 / new architecture), render() is ASYNC — it returns a Promise,
+// not the query object directly. Forgetting `await` gives you an empty
+// object and every query (getByText, etc.) fails with "is not a function",
+// which is a confusing error pointing at the wrong line.
+//
+// If the component navigates, mock 'expo-router' — real navigation needs a
+// NavigationContainer this test doesn't set up.
+
+import { fireEvent, render } from '@testing-library/react-native';
+// import { TheComponent } from './TheComponent';
+
+jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
+
+describe('REPLACE_ME component', () => {
+  it('renders and responds to interaction', async () => {
+    // const { getByText } = await render(<TheComponent />);
+    // fireEvent.press(getByText('Some label'));
+    // expect(router.push).toHaveBeenCalledWith('/expected-route');
+  });
+});
