@@ -1,5 +1,6 @@
 import { supabase } from '../../lib/supabase';
-import type { Habit, HabitLog, HabitWithTodayLog, WeeklyStats } from './types';
+import type { Habit, HabitLog, HabitWithTodayLog, WeeklyStats, StreakInfo, WeeklyStatsDetail, MonthlyStatsDetail, HabitComparisonResult } from './types';
+import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison } from './stats';
 
 export async function listHabits(): Promise<Habit[]> {
   const { data, error } = await supabase.from('habits').select('*').order('created_at', { ascending: false });
@@ -69,4 +70,60 @@ export async function getWeeklyStats(habitId: string): Promise<WeeklyStats> {
 export async function deleteHabit(habitId: string): Promise<void> {
   const { error } = await supabase.from('habits').delete().eq('id', habitId);
   if (error) throw error;
+}
+
+export async function getHabitStreak(habitId: string): Promise<StreakInfo> {
+  const { data, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', habitId)
+    .order('logged_date', { ascending: true });
+
+  if (error) throw error;
+
+  return calculateStreaks(data || []);
+}
+
+export async function getHabitWeeklyStats(habitId: string): Promise<WeeklyStatsDetail> {
+  const { data, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', habitId)
+    .gte('logged_date', new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0])
+    .order('logged_date', { ascending: true });
+
+  if (error) throw error;
+
+  return calculateWeeklyStatsDetail(data || []);
+}
+
+export async function getHabitMonthlyStats(habitId: string, year: number, month: number): Promise<MonthlyStatsDetail> {
+  const { data, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', habitId)
+    .gte('logged_date', `${year}-${String(month).padStart(2, '0')}-01`)
+    .lt('logged_date', `${year}-${String(month + 1).padStart(2, '0')}-01`)
+    .order('logged_date', { ascending: true });
+
+  if (error) throw error;
+
+  return calculateMonthlyStatsDetail(data || [], year, month);
+}
+
+export async function compareHabits(habitIds: string[]): Promise<HabitComparisonResult[]> {
+  const habitsWithLogs = await Promise.all(
+    habitIds.map(async (id) => {
+      const { data: habit } = await supabase.from('habits').select('*').eq('id', id).single();
+      const { data: logs } = await supabase
+        .from('habit_logs')
+        .select('*')
+        .eq('habit_id', id)
+        .gte('logged_date', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0])
+        .order('logged_date', { ascending: true });
+      return { habit: habit || { id, name: 'Unknown' }, logs: logs || [] };
+    })
+  );
+
+  return normalizeHabitsForComparison(habitsWithLogs);
 }

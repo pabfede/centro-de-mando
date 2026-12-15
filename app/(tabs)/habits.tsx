@@ -5,7 +5,6 @@ import {
   Animated,
   Button,
   Dimensions,
-  FlatList,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,14 +12,38 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { getHabitsWithTodayLogs, getWeeklyStats, logHabit, createHabit, deleteHabit } from '../../src/features/habits/api';
-import type { HabitWithTodayLog, WeeklyStats } from '../../src/features/habits/types';
+import {
+  getHabitsWithTodayLogs,
+  getWeeklyStats,
+  logHabit,
+  createHabit,
+  deleteHabit,
+  getHabitStreak,
+  getHabitWeeklyStats,
+  getHabitMonthlyStats,
+  compareHabits,
+} from '../../src/features/habits/api';
+import type { HabitWithTodayLog, WeeklyStats, StreakInfo, WeeklyStatsDetail, MonthlyStatsDetail, HabitComparisonResult } from '../../src/features/habits/types';
+import { StreakBadge } from '../../src/components/StreakBadge';
+import { HeatmapCard } from '../../src/components/HeatmapCard';
+import { MonthlyCalendar } from '../../src/components/MonthlyCalendar';
+import { HabitComparison } from '../../src/components/HabitComparison';
 
 export default function HabitsScreen() {
   const queryClient = useQueryClient();
   const { width } = Dimensions.get('window');
   const isTablet = width >= 768;
   const isDesktop = width >= 1024;
+
+  const [addingHabit, setAddingHabit] = useState(false);
+  const [newHabitName, setNewHabitName] = useState('');
+  const [showStats, setShowStats] = useState(false);
+  const [statsTab, setStatsTab] = useState<'weekly' | 'monthly' | 'comparison'>('weekly');
+  const [selectedHabitIdForStats, setSelectedHabitIdForStats] = useState<string | null>(null);
+  const [currentMonth, setCurrentMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  });
 
   const { data: habits = [], isLoading } = useQuery({
     queryKey: ['habits_with_logs'],
@@ -36,8 +59,38 @@ export default function HabitsScreen() {
     enabled: habits.length > 0,
   });
 
-  const [addingHabit, setAddingHabit] = useState(false);
-  const [newHabitName, setNewHabitName] = useState('');
+  // Streaks for all habits (displayed on cards)
+  const { data: streaks = {} } = useQuery({
+    queryKey: ['habit_streaks', habits.map((h) => h.id).join(',')],
+    queryFn: async () => {
+      const streakData = await Promise.all(habits.map((h) => getHabitStreak(h.id)));
+      return Object.fromEntries(streakData.map((s, idx) => [habits[idx].id, s]));
+    },
+    enabled: habits.length > 0,
+  });
+
+  // Weekly stats detail for selected habit (statistics tab)
+  const { data: weeklyStatsDetail, isLoading: loadingWeekly } = useQuery({
+    queryKey: ['weekly_stats_detail', selectedHabitIdForStats],
+    queryFn: () => (selectedHabitIdForStats ? getHabitWeeklyStats(selectedHabitIdForStats) : Promise.resolve(null)),
+    enabled: statsTab === 'weekly' && selectedHabitIdForStats !== null,
+  });
+
+  // Monthly stats detail
+  const { data: monthlyStatsDetail, isLoading: loadingMonthly } = useQuery({
+    queryKey: ['monthly_stats_detail', selectedHabitIdForStats, currentMonth.year, currentMonth.month],
+    queryFn: () =>
+      selectedHabitIdForStats ? getHabitMonthlyStats(selectedHabitIdForStats, currentMonth.year, currentMonth.month) : Promise.resolve(null),
+    enabled: statsTab === 'monthly' && selectedHabitIdForStats !== null,
+  });
+
+  // Comparison data
+  const { data: comparisonData, isLoading: loadingComparison } = useQuery({
+    queryKey: ['comparison', habits.map((h) => h.id).join(',')],
+    queryFn: () => (habits.length >= 2 ? compareHabits(habits.map((h) => h.id)) : Promise.resolve([])),
+    enabled: statsTab === 'comparison' && habits.length >= 2,
+  });
+
   const [fadeAnims] = useState(() => habits.map(() => new Animated.Value(0)));
 
   useEffect(() => {
@@ -75,16 +128,28 @@ export default function HabitsScreen() {
   const renderHabitCard = (habit: HabitWithTodayLog, idx: number) => {
     const isCompleted = habit.today_log?.completed ?? false;
     const weekPct = (weeklyStats as Record<string, number>)[habit.id] ?? 0;
+    const streak = (streaks as Record<string, StreakInfo>)[habit.id];
     const fadeAnim = fadeAnims[idx] || new Animated.Value(1);
 
     return (
       <Animated.View key={habit.id} style={[{ opacity: fadeAnim }, { marginBottom: 12 }]}>
         <Pressable
           onLongPress={() => handleDeleteHabit(habit.id)}
+          onPress={() => {
+            setSelectedHabitIdForStats(habit.id);
+            setStatsTab('weekly');
+          }}
           style={[styles.card, isCompleted && styles.cardCompleted]}
         >
           <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>{habit.name}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardTitle}>{habit.name}</Text>
+              {streak && streak.current_streak > 0 && (
+                <View style={{ marginTop: 4 }}>
+                  <StreakBadge streak={streak.current_streak} size="small" />
+                </View>
+              )}
+            </View>
             <Pressable
               onPress={() => handleToggleLog(habit.id, isCompleted)}
               style={[styles.checkbox, isCompleted && styles.checkboxChecked]}
@@ -101,36 +166,165 @@ export default function HabitsScreen() {
     );
   };
 
+  const renderStatsContent = () => {
+    if (statsTab === 'weekly' && selectedHabitIdForStats && weeklyStatsDetail) {
+      const habit = habits.find((h) => h.id === selectedHabitIdForStats);
+      return <HeatmapCard habitName={habit?.name || 'Hábito'} stats={weeklyStatsDetail} />;
+    }
+
+    if (statsTab === 'monthly' && selectedHabitIdForStats && monthlyStatsDetail) {
+      const habit = habits.find((h) => h.id === selectedHabitIdForStats);
+      return <MonthlyCalendar habitName={habit?.name || 'Hábito'} stats={monthlyStatsDetail} />;
+    }
+
+    if (statsTab === 'comparison' && comparisonData && comparisonData.length > 0) {
+      return <HabitComparison habits={comparisonData} />;
+    }
+
+    return null;
+  };
+
   const contentView = (
     <View>
       <Text style={styles.title}>Hábitos</Text>
 
-      {habits.length === 0 ? (
-        <Text style={styles.empty}>Comienza añadiendo tu primer hábito</Text>
-      ) : (
-        <View style={isDesktop ? styles.gridDesktop : isTablet ? styles.gridTablet : styles.gridMobile}>
-          {habits.map((h, idx) => renderHabitCard(h, idx))}
-        </View>
-      )}
-
-      {addingHabit && (
-        <View style={styles.addHabitForm}>
-          <TextInput
-            autoFocus
-            style={styles.addInput}
-            placeholder="Nombre del hábito"
-            value={newHabitName}
-            onChangeText={setNewHabitName}
-            onSubmitEditing={handleAddHabit}
-          />
-          <Button title="Crear" onPress={handleAddHabit} />
-        </View>
-      )}
-
-      {!addingHabit && (
-        <Pressable style={styles.addButton} onPress={() => setAddingHabit(true)}>
-          <Text style={styles.addButtonText}>+ Nuevo hábito</Text>
+      {/* Tabs for toggling between habits and statistics */}
+      <View style={styles.tabsContainer}>
+        <Pressable
+          onPress={() => setShowStats(false)}
+          style={[styles.tab, !showStats ? styles.tabActive : styles.tabInactive]}
+        >
+          <Text style={[styles.tabText, !showStats ? styles.tabTextActive : {}]}>Mis Hábitos</Text>
         </Pressable>
+        <Pressable
+          onPress={() => {
+            setShowStats(true);
+            if (!selectedHabitIdForStats && habits.length > 0) {
+              setSelectedHabitIdForStats(habits[0].id);
+            }
+          }}
+          style={[styles.tab, showStats ? styles.tabActive : styles.tabInactive]}
+        >
+          <Text style={[styles.tabText, showStats ? styles.tabTextActive : {}]}>Estadísticas</Text>
+        </Pressable>
+      </View>
+
+      {/* Main content - either habits list or statistics */}
+      {!showStats ? (
+        <>
+          {habits.length === 0 ? (
+            <Text style={styles.empty}>Comienza añadiendo tu primer hábito</Text>
+          ) : (
+            <View style={isDesktop ? styles.gridDesktop : isTablet ? styles.gridTablet : styles.gridMobile}>
+              {habits.map((h, idx) => renderHabitCard(h, idx))}
+            </View>
+          )}
+
+          {addingHabit && (
+            <View style={styles.addHabitForm}>
+              <TextInput
+                autoFocus
+                style={styles.addInput}
+                placeholder="Nombre del hábito"
+                value={newHabitName}
+                onChangeText={setNewHabitName}
+                onSubmitEditing={handleAddHabit}
+              />
+              <Button title="Crear" onPress={handleAddHabit} />
+            </View>
+          )}
+
+          {!addingHabit && (
+            <Pressable style={styles.addButton} onPress={() => setAddingHabit(true)}>
+              <Text style={styles.addButtonText}>+ Nuevo hábito</Text>
+            </Pressable>
+          )}
+        </>
+      ) : (
+        <>
+          {/* Statistics view */}
+          <View style={styles.statsSubTabs}>
+            <Pressable
+              onPress={() => setStatsTab('weekly')}
+              style={[styles.subTab, statsTab === 'weekly' && styles.subTabActive]}
+            >
+              <Text style={[styles.subTabText, statsTab === 'weekly' && styles.subTabTextActive]}>Semanal</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setStatsTab('monthly')}
+              style={[styles.subTab, statsTab === 'monthly' && styles.subTabActive]}
+            >
+              <Text style={[styles.subTabText, statsTab === 'monthly' && styles.subTabTextActive]}>Mensual</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setStatsTab('comparison')}
+              style={[styles.subTab, statsTab === 'comparison' && styles.subTabActive]}
+            >
+              <Text style={[styles.subTabText, statsTab === 'comparison' && styles.subTabTextActive]}>Comparar</Text>
+            </Pressable>
+          </View>
+
+          {/* Habit selector for weekly/monthly views */}
+          {(statsTab === 'weekly' || statsTab === 'monthly') && habits.length > 1 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.habitSelector}>
+              {habits.map((h) => (
+                <Pressable
+                  key={h.id}
+                  onPress={() => setSelectedHabitIdForStats(h.id)}
+                  style={[
+                    styles.habitSelectorItem,
+                    selectedHabitIdForStats === h.id && styles.habitSelectorItemActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.habitSelectorText,
+                      selectedHabitIdForStats === h.id && styles.habitSelectorTextActive,
+                    ]}
+                  >
+                    {h.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+
+          {/* Stats content */}
+          {loadingWeekly || loadingMonthly || loadingComparison ? (
+            <ActivityIndicator size="large" style={{ marginTop: 32 }} />
+          ) : (
+            renderStatsContent()
+          )}
+
+          {statsTab === 'monthly' && selectedHabitIdForStats && (
+            <View style={styles.monthNavigation}>
+              <Pressable
+                onPress={() => {
+                  const newMonth = currentMonth.month === 1 ? 12 : currentMonth.month - 1;
+                  const newYear = currentMonth.month === 1 ? currentMonth.year - 1 : currentMonth.year;
+                  setCurrentMonth({ year: newYear, month: newMonth });
+                }}
+              >
+                <Text style={styles.monthNavButton}>← Mes anterior</Text>
+              </Pressable>
+              <Text style={styles.monthLabel}>
+                {new Date(currentMonth.year, currentMonth.month - 1).toLocaleDateString('es-ES', {
+                  month: 'long',
+                  year: 'numeric',
+                })}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  const newMonth = currentMonth.month === 12 ? 1 : currentMonth.month + 1;
+                  const newYear = currentMonth.month === 12 ? currentMonth.year + 1 : currentMonth.year;
+                  setCurrentMonth({ year: newYear, month: newMonth });
+                }}
+              >
+                <Text style={styles.monthNavButton}>Mes siguiente →</Text>
+              </Pressable>
+            </View>
+          )}
+        </>
       )}
     </View>
   );
@@ -146,8 +340,109 @@ const styles = StyleSheet.create({
   containerMobile: { paddingHorizontal: 16, paddingTop: 60, paddingBottom: 20 },
   containerDesktop: { paddingHorizontal: 24, paddingTop: 60, paddingBottom: 20, maxWidth: 1200, alignSelf: 'center' },
   centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  title: { fontSize: 28, fontWeight: '700', marginBottom: 24 },
+  title: { fontSize: 28, fontWeight: '700', marginBottom: 20 },
   empty: { fontSize: 16, color: '#999', textAlign: 'center', marginVertical: 20 },
+
+  // Tabs
+  tabsContainer: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 24,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e7eb',
+  },
+  tab: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabActive: {
+    borderBottomColor: '#3b82f6',
+  },
+  tabInactive: {},
+  tabText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#6b7280',
+  },
+  tabTextActive: {
+    color: '#3b82f6',
+  },
+
+  // Sub-tabs for statistics
+  statsSubTabs: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 16,
+  },
+  subTab: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#f3f4f6',
+  },
+  subTabActive: {
+    backgroundColor: '#3b82f6',
+  },
+  subTabText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#6b7280',
+  },
+  subTabTextActive: {
+    color: '#fff',
+  },
+
+  // Habit selector for stats
+  habitSelector: {
+    marginBottom: 16,
+    marginHorizontal: -16,
+    paddingHorizontal: 16,
+  },
+  habitSelectorItem: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginRight: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#d1d5db',
+    backgroundColor: '#fff',
+  },
+  habitSelectorItemActive: {
+    backgroundColor: '#3b82f6',
+    borderColor: '#3b82f6',
+  },
+  habitSelectorText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#374151',
+  },
+  habitSelectorTextActive: {
+    color: '#fff',
+  },
+
+  // Month navigation
+  monthNavigation: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    marginTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#e5e7eb',
+  },
+  monthNavButton: {
+    color: '#3b82f6',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  monthLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#374151',
+    textTransform: 'capitalize',
+  },
 
   gridMobile: { gap: 12 },
   gridTablet: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
@@ -163,7 +458,7 @@ const styles = StyleSheet.create({
     flex: Dimensions.get('window').width >= 768 ? 0.48 : 1,
   },
   cardCompleted: { backgroundColor: '#f0fdf4', borderColor: '#86efac' },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12, gap: 8 },
   cardTitle: { fontSize: 16, fontWeight: '600', flex: 1, paddingRight: 8 },
 
   checkbox: {
