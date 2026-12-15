@@ -22,12 +22,15 @@ import {
   getHabitWeeklyStats,
   getHabitMonthlyStats,
   compareHabits,
+  checkAndSendMilestoneNotifications,
 } from '../../src/features/habits/api';
 import type { HabitWithTodayLog, WeeklyStats, StreakInfo, WeeklyStatsDetail, MonthlyStatsDetail, HabitComparisonResult } from '../../src/features/habits/types';
 import { StreakBadge } from '../../src/components/StreakBadge';
 import { HeatmapCard } from '../../src/components/HeatmapCard';
 import { MonthlyCalendar } from '../../src/components/MonthlyCalendar';
 import { HabitComparison } from '../../src/components/HabitComparison';
+import { ExportModal } from '../../src/components/ExportModal';
+import { usePushNotifications } from '../../src/hooks/usePushNotifications';
 
 export default function HabitsScreen() {
   const queryClient = useQueryClient();
@@ -44,6 +47,10 @@ export default function HabitsScreen() {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() + 1 };
   });
+  const [showExportModal, setShowExportModal] = useState(false);
+
+  // Push notifications setup
+  const { requestPermissionAndRegister } = usePushNotifications();
 
   const { data: habits = [], isLoading } = useQuery({
     queryKey: ['habits_with_logs'],
@@ -93,6 +100,11 @@ export default function HabitsScreen() {
 
   const [fadeAnims] = useState(() => habits.map(() => new Animated.Value(0)));
 
+  // Register push notifications on first load
+  useEffect(() => {
+    requestPermissionAndRegister().catch(console.error);
+  }, []);
+
   useEffect(() => {
     habits.forEach((_, idx) => {
       Animated.timing(fadeAnims[idx], { toValue: 1, duration: 300, useNativeDriver: true }).start();
@@ -110,6 +122,10 @@ export default function HabitsScreen() {
   async function handleToggleLog(habitId: string, completed: boolean) {
     await logHabit(habitId, !completed);
     queryClient.invalidateQueries({ queryKey: ['habits_with_logs', 'weekly_stats'] });
+    // Check for milestone notifications
+    if (!completed) {
+      await checkAndSendMilestoneNotifications(habitId).catch(console.error);
+    }
   }
 
   async function handleDeleteHabit(habitId: string) {
@@ -186,7 +202,12 @@ export default function HabitsScreen() {
 
   const contentView = (
     <View>
-      <Text style={styles.title}>Hábitos</Text>
+      <View style={styles.headerContainer}>
+        <Text style={styles.title}>Hábitos</Text>
+        <Pressable style={styles.exportButton} onPress={() => setShowExportModal(true)}>
+          <Text style={styles.exportButtonText}>📥 Exportar</Text>
+        </Pressable>
+      </View>
 
       {/* Tabs for toggling between habits and statistics */}
       <View style={styles.tabsContainer}>
@@ -329,10 +350,15 @@ export default function HabitsScreen() {
     </View>
   );
 
-  return isDesktop ? (
-    <ScrollView contentContainerStyle={styles.containerDesktop}>{contentView}</ScrollView>
-  ) : (
-    <ScrollView contentContainerStyle={styles.containerMobile}>{contentView}</ScrollView>
+  return (
+    <>
+      {isDesktop ? (
+        <ScrollView contentContainerStyle={styles.containerDesktop}>{contentView}</ScrollView>
+      ) : (
+        <ScrollView contentContainerStyle={styles.containerMobile}>{contentView}</ScrollView>
+      )}
+      <ExportModal visible={showExportModal} onClose={() => setShowExportModal(false)} />
+    </>
   );
 }
 
@@ -340,7 +366,24 @@ const styles = StyleSheet.create({
   containerMobile: { paddingHorizontal: 16, paddingTop: 60, paddingBottom: 20 },
   containerDesktop: { paddingHorizontal: 24, paddingTop: 60, paddingBottom: 20, maxWidth: 1200, alignSelf: 'center' },
   centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  title: { fontSize: 28, fontWeight: '700', marginBottom: 20 },
+  headerContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  title: { fontSize: 28, fontWeight: '700' },
+  exportButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#007AFF',
+    borderRadius: 6,
+  },
+  exportButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: 'white',
+  },
   empty: { fontSize: 16, color: '#999', textAlign: 'center', marginVertical: 20 },
 
   // Tabs

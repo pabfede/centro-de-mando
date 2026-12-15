@@ -614,3 +614,130 @@ export async function markAllNotificationsAsRead(): Promise<void> {
 
   if (error) throw error;
 }
+
+// ===== PHASE 6: EXPORT HABITS =====
+
+// Export habits to CSV
+export async function exportHabitsAsCSV(): Promise<string> {
+  const habits = await listHabits();
+
+  if (habits.length === 0) {
+    return 'ID,Name,Description,Category,Created\n';
+  }
+
+  const headers = 'ID,Name,Description,Category,Created\n';
+  const rows = habits
+    .map((h) => `"${h.id}","${h.name.replace(/"/g, '""')}","${(h.description || '').replace(/"/g, '""')}","${h.category}","${h.created_at}"`)
+    .join('\n');
+
+  return headers + rows;
+}
+
+// Export habits to JSON
+export async function exportHabitsAsJSON(): Promise<string> {
+  const habits = await listHabits();
+  const logsPerHabit = await Promise.all(
+    habits.map(async (h) => {
+      const { data: logs } = await supabase.from('habit_logs').select('*').eq('habit_id', h.id);
+      return { ...h, logs: logs || [] };
+    })
+  );
+
+  return JSON.stringify(logsPerHabit, null, 2);
+}
+
+// Export single habit with detailed stats
+export async function exportHabitAsJSON(habitId: string): Promise<string> {
+  const { data: habit } = await supabase.from('habits').select('*').eq('id', habitId).single();
+  if (!habit) throw new Error('Habit not found');
+
+  const { data: logs } = await supabase.from('habit_logs').select('*').eq('habit_id', habitId);
+  const { data: collaborators } = await supabase
+    .from('habit_collaborators')
+    .select('*')
+    .eq('habit_id', habitId)
+    .eq('status', 'accepted');
+
+  const streak = await getHabitStreak(habitId);
+  const weeklyStats = await getWeeklyStats(habitId);
+
+  return JSON.stringify(
+    {
+      habit,
+      logs: logs || [],
+      collaborators: collaborators || [],
+      stats: {
+        streak,
+        weeklyStats,
+      },
+    },
+    null,
+    2
+  );
+}
+
+// Get the filename with current date
+export function getExportFilename(format: 'csv' | 'json', habitId?: string): string {
+  const date = new Date().toISOString().split('T')[0];
+  const filename = habitId ? `habit-${habitId}-${date}` : `habits-${date}`;
+  return `${filename}.${format}`;
+}
+
+// ===== PHASE 6: PUSH NOTIFICATIONS =====
+
+// Trigger push notification for user
+export async function sendPushNotification(
+  userId: string,
+  title: string,
+  body: string,
+  eventType?: 'milestone' | 'collaborator_joined' | 'comment_added' | 'deadline_approaching',
+  habitId?: string,
+  relatedUserId?: string
+): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.functions.invoke('send-push-notification', {
+      body: {
+        user_id: userId,
+        title,
+        body,
+        event_type: eventType,
+        habit_id: habitId,
+        related_user_id: relatedUserId,
+      },
+    });
+
+    if (error) {
+      console.error('Push notification error:', error);
+      return false;
+    }
+
+    return data?.success || false;
+  } catch (err) {
+    console.error('Failed to send push notification:', err);
+    return false;
+  }
+}
+
+// Send milestone notifications (7, 14, 30, 90 day streaks)
+export async function checkAndSendMilestoneNotifications(habitId: string) {
+  try {
+    const streak = await getHabitStreak(habitId);
+    const { data: habit } = await supabase.from('habits').select('user_id, name').eq('id', habitId).single();
+
+    if (!habit) return;
+
+    const milestones = [7, 14, 30, 90];
+    if (milestones.includes(streak.current_streak)) {
+      await sendPushNotification(
+        habit.user_id,
+        '🎉 Milestone Reached!',
+        `${streak.current_streak}-day streak on "${habit.name}"`,
+        'milestone',
+        habitId
+      );
+    }
+  } catch (err) {
+    console.error('Failed to check milestones:', err);
+  }
+}
+}
