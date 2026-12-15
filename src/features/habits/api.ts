@@ -21,6 +21,10 @@ import type {
   ChallengeParticipant,
   HabitGoal,
   AchievementShare,
+  HabitClub,
+  ClubMember,
+  ClubActivity,
+  ClubBadge,
 } from './types';
 import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison, calculateHealthScore, predictNextMilestone, calculateHabitCorrelations, compareMonthYoY } from './stats';
 import { generateShareToken, validateShareToken, getShareUrl } from './sharing';
@@ -1197,4 +1201,288 @@ export async function exportAnnualSummary(year: number): Promise<string> {
   }
 
   return JSON.stringify(summary, null, 2);
+}
+
+// ===== PHASE 10: COMMUNITY CLUBS =====
+
+// Create habit club
+export async function createClub(name: string, description: string | null, category: string): Promise<HabitClub> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('habit_clubs')
+    .insert({
+      created_by: authUser.user.id,
+      name,
+      description,
+      category,
+      is_public: true,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+
+  // Auto-add creator as admin member
+  await supabase
+    .from('club_members')
+    .insert({
+      club_id: data.id,
+      user_id: authUser.user.id,
+      role: 'admin',
+    });
+
+  return data;
+}
+
+// Get all clubs
+export async function getClubs(category?: string): Promise<HabitClub[]> {
+  let query = supabase.from('habit_clubs').select('*').eq('is_public', true);
+
+  if (category) {
+    query = query.eq('category', category);
+  }
+
+  const { data, error } = await query.order('member_count', { ascending: false }).limit(50);
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Get trending clubs (by member count)
+export async function getTrendingClubs(limit: number = 10): Promise<HabitClub[]> {
+  const { data, error } = await supabase
+    .from('habit_clubs')
+    .select('*')
+    .eq('is_public', true)
+    .order('member_count', { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Join club
+export async function joinClub(clubId: string): Promise<ClubMember> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('club_members')
+    .insert({
+      club_id: clubId,
+      user_id: authUser.user.id,
+      role: 'member',
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+
+  // Update member count
+  await supabase.rpc('increment_club_members', { club_id: clubId });
+
+  return data;
+}
+
+// Leave club
+export async function leaveClub(clubId: string): Promise<void> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  await supabase
+    .from('club_members')
+    .delete()
+    .eq('club_id', clubId)
+    .eq('user_id', authUser.user.id);
+
+  // Update member count
+  await supabase.rpc('decrement_club_members', { club_id: clubId }).catch(() => {});
+}
+
+// Get club members
+export async function getClubMembers(clubId: string): Promise<ClubMember[]> {
+  const { data, error } = await supabase
+    .from('club_members')
+    .select('*')
+    .eq('club_id', clubId)
+    .order('joined_at', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Post club activity
+export async function postClubActivity(clubId: string, content: string): Promise<ClubActivity> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('club_activities')
+    .insert({
+      club_id: clubId,
+      user_id: authUser.user.id,
+      content,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+
+  // Create notification for club members
+  const { data: members } = await supabase
+    .from('club_members')
+    .select('user_id')
+    .eq('club_id', clubId)
+    .neq('user_id', authUser.user.id);
+
+  if (members) {
+    for (const member of members) {
+      await createNotification(
+        member.user_id,
+        'club_activity',
+        `New activity in a club you joined`,
+        undefined,
+        authUser.user.id
+      ).catch(() => {});
+    }
+  }
+
+  return data;
+}
+
+// Get club activities (feed)
+export async function getClubActivities(clubId: string, limit: number = 20): Promise<ClubActivity[]> {
+  const { data, error } = await supabase
+    .from('club_activities')
+    .select('*')
+    .eq('club_id', clubId)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Get club leaderboard (top members by activity)
+export async function getClubLeaderboard(clubId: string): Promise<Array<{ user_id: string; activity_count: number; badges: number }>> {
+  const { data: activities, error: actError } = await supabase
+    .from('club_activities')
+    .select('user_id')
+    .eq('club_id', clubId);
+
+  if (actError) throw actError;
+
+  const { data: badges, error: badError } = await supabase
+    .from('club_badges')
+    .select('user_id')
+    .eq('club_id', clubId);
+
+  if (badError) throw badError;
+
+  // Group by user and count
+  const activityCounts = (activities || []).reduce(
+    (acc, act) => {
+      acc[act.user_id] = (acc[act.user_id] || 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>
+  );
+
+  const badgeCounts = (badges || []).reduce(
+    (acc, badge) => {
+      acc[badge.user_id] = (acc[badge.user_id] || 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>
+  );
+
+  const leaderboard = Object.entries(activityCounts)
+    .map(([userId, count]) => ({
+      user_id: userId,
+      activity_count: count,
+      badges: badgeCounts[userId] || 0,
+    }))
+    .sort((a, b) => b.activity_count - a.activity_count);
+
+  return leaderboard;
+}
+
+// Get user's clubs
+export async function getUserClubs(): Promise<HabitClub[]> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data: memberships, error: memError } = await supabase
+    .from('club_members')
+    .select('club_id')
+    .eq('user_id', authUser.user.id);
+
+  if (memError) throw memError;
+
+  if (!memberships || memberships.length === 0) return [];
+
+  const clubIds = memberships.map((m) => m.club_id);
+  const { data: clubs, error: clubError } = await supabase
+    .from('habit_clubs')
+    .select('*')
+    .in('id', clubIds)
+    .order('member_count', { ascending: false });
+
+  if (clubError) throw clubError;
+  return clubs || [];
+}
+
+// Award club badge
+export async function awardClubBadge(clubId: string, userId: string, badgeType: ClubBadge['badge_type']): Promise<ClubBadge> {
+  const { data, error } = await supabase
+    .from('club_badges')
+    .insert({
+      club_id: clubId,
+      user_id: userId,
+      badge_type: badgeType,
+    })
+    .select()
+    .single();
+
+  if (error && error.code !== '23505') throw error; // 23505 = duplicate
+  return data;
+}
+
+// Get trending habits (global)
+export async function getTrendingHabits(limit: number = 10): Promise<Array<{ habit_id: string; name: string; user_count: number }>> {
+  const { data: logs, error } = await supabase
+    .from('habit_logs')
+    .select('habit_id')
+    .gte('logged_date', new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
+
+  if (error) throw error;
+
+  // Count by habit and get top habits
+  const habitCounts = (logs || []).reduce(
+    (acc, log) => {
+      acc[log.habit_id] = (acc[log.habit_id] || 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>
+  );
+
+  const topHabitIds = Object.entries(habitCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([id]) => id);
+
+  if (topHabitIds.length === 0) return [];
+
+  const { data: habits } = await supabase
+    .from('habits')
+    .select('id, name')
+    .in('id', topHabitIds);
+
+  return (habits || []).map((h) => ({
+    habit_id: h.id,
+    name: h.name,
+    user_count: habitCounts[h.id] || 0,
+  }));
 }

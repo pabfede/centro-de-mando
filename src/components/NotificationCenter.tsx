@@ -8,6 +8,10 @@ const notificationIcons: Record<string, string> = {
   comment: '💬',
   joined: '👥',
   logged: '✅',
+  club_invite: '🏘️',
+  club_activity: '🌟',
+  challenge_joined: '🏆',
+  achievement_shared: '🎉',
 };
 
 export function NotificationBell() {

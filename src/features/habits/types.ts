@@ -148,10 +148,11 @@ export interface InviteToken {
 export interface Notification {
   id: string;
   user_id: string;
-  type: 'invite' | 'comment' | 'joined' | 'logged';
+  type: 'invite' | 'comment' | 'joined' | 'logged' | 'club_invite' | 'club_activity' | 'challenge_joined' | 'achievement_shared';
   message: string;
   habit_id: string | null;
   related_user_id: string | null;
+  club_id?: string | null;
   read_at: string | null;
   created_at: string;
 }
@@ -212,4 +213,45 @@ export interface AchievementShare {
   image_url: string | null;
   shared_at: string;
   created_at: string;
+}
+
+// Phase 10: Community & Social
+export interface HabitClub {
+  id: string;
+  created_by: string;
+  name: string;
+  description: string | null;
+  category: string;
+  member_count: number;
+  is_public: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClubMember {
+  id: string;
+  club_id: string;
+  user_id: string;
+  joined_at: string;
+  role: 'admin' | 'member';
+  user_name?: string;
+  avatar_emoji?: string;
+}
+
+export interface ClubActivity {
+  id: string;
+  club_id: string;
+  user_id: string;
+  content: string;
+  reaction: 'like' | 'love' | 'fire' | null;
+  created_at: string;
+  user_name?: string;
+}
+
+export interface ClubBadge {
+  id: string;
+  club_id: string;
+  user_id: string;
+  badge_type: 'founder' | 'active' | 'top_contributor' | 'consecutive';
+  earned_at: string;
 }
