@@ -13,6 +13,9 @@ import type {
   HabitShare,
   ActivityFeedItem,
   LeaderboardEntry,
+  UserProfile,
+  InviteToken,
+  Notification,
 } from './types';
 import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison } from './stats';
 import { generateShareToken, validateShareToken, getShareUrl } from './sharing';
@@ -361,4 +364,253 @@ export async function updateHabitVisibility(habitId: string, visibility: 'privat
 
   if (error) throw error;
   return data;
+}
+
+// ===== PHASE 5: EMAIL INVITES =====
+
+// Invite collaborator by email (generates invite token, sends email)
+export async function inviteCollaboratorByEmail(
+  habitId: string,
+  email: string,
+  appUrl: string = 'https://app.local'
+): Promise<InviteToken> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data: habit } = await supabase.from('habits').select('name, user_id').eq('id', habitId).single();
+  if (!habit || habit.user_id !== authUser.user.id) throw new Error('Unauthorized');
+
+  // Generate invite token
+  const token = crypto.getRandomValues(new Uint8Array(32)).reduce((a, b) => a + String.fromCharCode(b), '');
+  const tokenBase64 = btoa(token).substring(0, 32);
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  // Create invite token record
+  const { data: inviteToken, error: tokenError } = await supabase
+    .from('invite_tokens')
+    .insert({
+      habit_id: habitId,
+      email,
+      invited_by: authUser.user.id,
+      token: tokenBase64,
+      expires_at: expiresAt.toISOString(),
+    })
+    .select()
+    .single();
+
+  if (tokenError) throw tokenError;
+
+  // Send email via Edge Function
+  try {
+    const inviterName = authUser.user.user_metadata?.name || authUser.user.email || 'Someone';
+    await supabase.functions.invoke('send-habit-invite', {
+      body: {
+        habitId,
+        email,
+        habitName: habit.name,
+        inviterName,
+        appUrl,
+        inviteToken: tokenBase64,
+      },
+    });
+  } catch (err) {
+    console.warn('Failed to send email (may be in dev mode)', err);
+  }
+
+  return inviteToken;
+}
+
+// Get invite token by token string
+export async function getInviteByToken(token: string): Promise<InviteToken | null> {
+  const { data, error } = await supabase
+    .from('invite_tokens')
+    .select('*')
+    .eq('token', token)
+    .single();
+
+  if (error || !data) return null;
+
+  // Check expiry
+  if (new Date(data.expires_at) < new Date()) return null;
+
+  return data;
+}
+
+// Accept email invite (creates collaborator record and updates token)
+export async function acceptEmailInvite(token: string): Promise<HabitCollaborator> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const invite = await getInviteByToken(token);
+  if (!invite) throw new Error('Invite not found or expired');
+
+  // Create collaborator record
+  const { data: collab, error: collabError } = await supabase
+    .from('habit_collaborators')
+    .insert({
+      habit_id: invite.habit_id,
+      collaborator_id: authUser.user.id,
+      invited_by: invite.invited_by,
+      status: 'accepted',
+      accepted_at: new Date().toISOString(),
+    })
+    .select()
+    .single();
+
+  if (collabError) {
+    if (collabError.code === '23505') {
+      // Duplicate - already a collaborator
+      return collab;
+    }
+    throw collabError;
+  }
+
+  // Mark token as claimed
+  await supabase
+    .from('invite_tokens')
+    .update({ claimed_by: authUser.user.id, claimed_at: new Date().toISOString() })
+    .eq('id', invite.id);
+
+  return collab;
+}
+
+// ===== PHASE 5: USER PROFILES =====
+
+// Get user profile
+export async function getUserProfile(userId: string): Promise<UserProfile | null> {
+  const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).single();
+
+  if (error && error.code === 'PGRST116') {
+    // Profile doesn't exist, create default
+    const defaultProfile: UserProfile = {
+      id: userId,
+      name: null,
+      bio: null,
+      avatar_emoji: '👤',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    await supabase.from('profiles').insert(defaultProfile).select().single();
+    return defaultProfile;
+  }
+
+  if (error) throw error;
+  return data || null;
+}
+
+// Update user profile
+export async function updateUserProfile(profile: Partial<UserProfile>): Promise<UserProfile> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ ...profile, updated_at: new Date().toISOString() })
+    .eq('id', authUser.user.id)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get habits created and joined by user (for profile summary)
+export async function getUserHabitsSummary(userId: string): Promise<{ created: number; joined: number }> {
+  const [created, joined] = await Promise.all([
+    supabase.from('habits').select('id', { count: 'exact' }).eq('user_id', userId),
+    supabase
+      .from('habit_collaborators')
+      .select('id', { count: 'exact' })
+      .eq('collaborator_id', userId)
+      .eq('status', 'accepted'),
+  ]);
+
+  return {
+    created: created.count || 0,
+    joined: joined.count || 0,
+  };
+}
+
+// ===== PHASE 5: NOTIFICATIONS =====
+
+// Create notification
+export async function createNotification(
+  userId: string,
+  type: 'invite' | 'comment' | 'joined' | 'logged',
+  message: string,
+  habitId?: string,
+  relatedUserId?: string
+): Promise<Notification> {
+  const { data, error } = await supabase
+    .from('notifications')
+    .insert({
+      user_id: userId,
+      type,
+      message,
+      habit_id: habitId,
+      related_user_id: relatedUserId,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get user notifications
+export async function getNotifications(limit: number = 20): Promise<Notification[]> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .eq('user_id', authUser.user.id)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Mark notification as read
+export async function markNotificationAsRead(notificationId: string): Promise<Notification> {
+  const { data, error } = await supabase
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', notificationId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get unread notification count
+export async function getUnreadNotificationCount(): Promise<number> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) return 0;
+
+  const { count, error } = await supabase
+    .from('notifications')
+    .select('id', { count: 'exact' })
+    .eq('user_id', authUser.user.id)
+    .is('read_at', null);
+
+  if (error) return 0;
+  return count || 0;
+}
+
+// Mark all notifications as read
+export async function markAllNotificationsAsRead(): Promise<void> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { error } = await supabase
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('user_id', authUser.user.id)
+    .is('read_at', null);
+
+  if (error) throw error;
 }

@@ -121,3 +121,35 @@ export interface LeaderboardEntry {
   week_completion_pct: number;
   rank: number;
 }
+
+export interface UserProfile {
+  id: string;
+  name: string | null;
+  bio: string | null;
+  avatar_emoji: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InviteToken {
+  id: string;
+  habit_id: string;
+  email: string;
+  invited_by: string;
+  token: string;
+  expires_at: string;
+  claimed_by: string | null;
+  claimed_at: string | null;
+  created_at: string;
+}
+
+export interface Notification {
+  id: string;
+  user_id: string;
+  type: 'invite' | 'comment' | 'joined' | 'logged';
+  message: string;
+  habit_id: string | null;
+  related_user_id: string | null;
+  read_at: string | null;
+  created_at: string;
+}
