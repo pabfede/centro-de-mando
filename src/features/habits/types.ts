@@ -1,4 +1,5 @@
 export type HabitCategory = 'exercise' | 'learning' | 'wellness' | 'other' | 'general';
+export type HabitVisibility = 'private' | 'public' | 'collaborators';
 
 export interface Habit {
   id: string;
@@ -7,6 +8,8 @@ export interface Habit {
   description: string | null;
   category: HabitCategory;
   streak_count: number;
+  visibility?: HabitVisibility;
+  is_public?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -68,4 +71,53 @@ export interface HabitComparisonResult {
   week_completion_pct: number;
   total_completions: number;
   streak: number;
+}
+
+export interface HabitCollaborator {
+  id: string;
+  habit_id: string;
+  collaborator_id: string;
+  invited_by: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  invited_at: string;
+  accepted_at: string | null;
+  created_at: string;
+  collaborator_name?: string;
+  collaborator_email?: string;
+}
+
+export interface HabitComment {
+  id: string;
+  habit_id: string;
+  user_id: string;
+  text: string;
+  created_at: string;
+  updated_at: string;
+  user_name?: string;
+}
+
+export interface HabitShare {
+  share_link: string;
+  expires_at: string;
+}
+
+export interface ActivityFeedItem {
+  id: string;
+  type: 'comment' | 'joined' | 'milestone';
+  habit_id: string;
+  habit_name: string;
+  user_id: string;
+  user_name: string;
+  content: string;
+  created_at: string;
+}
+
+export interface LeaderboardEntry {
+  habit_id: string;
+  habit_name: string;
+  user_id: string;
+  user_name: string;
+  current_streak: number;
+  week_completion_pct: number;
+  rank: number;
 }

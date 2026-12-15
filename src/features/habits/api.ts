@@ -1,6 +1,21 @@
 import { supabase } from '../../lib/supabase';
-import type { Habit, HabitLog, HabitWithTodayLog, WeeklyStats, StreakInfo, WeeklyStatsDetail, MonthlyStatsDetail, HabitComparisonResult } from './types';
+import type {
+  Habit,
+  HabitLog,
+  HabitWithTodayLog,
+  WeeklyStats,
+  StreakInfo,
+  WeeklyStatsDetail,
+  MonthlyStatsDetail,
+  HabitComparisonResult,
+  HabitCollaborator,
+  HabitComment,
+  HabitShare,
+  ActivityFeedItem,
+  LeaderboardEntry,
+} from './types';
 import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison } from './stats';
+import { generateShareToken, validateShareToken, getShareUrl } from './sharing';
 
 export async function listHabits(): Promise<Habit[]> {
   const { data, error } = await supabase.from('habits').select('*').order('created_at', { ascending: false });
@@ -126,4 +141,224 @@ export async function compareHabits(habitIds: string[]): Promise<HabitComparison
   );
 
   return normalizeHabitsForComparison(habitsWithLogs);
+}
+
+// ===== SOCIAL FEATURES =====
+
+// Share Habit: Generate shareable link with 7-day expiry
+export async function generateShareLink(habitId: string): Promise<HabitShare> {
+  const { token, expiresAt } = generateShareToken(habitId);
+  const share_link = getShareUrl(token);
+  return { share_link, expires_at: expiresAt.toISOString() };
+}
+
+// Get habit by share token (read-only view)
+export async function getSharedHabit(token: string): Promise<Habit | null> {
+  const decoded = validateShareToken(token);
+  if (!decoded) return null;
+
+  const { data, error } = await supabase.from('habits').select('*').eq('id', decoded.habitId).single();
+  if (error) return null;
+  return data;
+}
+
+// Get shared habit logs (7-day completion)
+export async function getSharedHabitLogs(token: string): Promise<HabitLog[]> {
+  const decoded = validateShareToken(token);
+  if (!decoded) return [];
+
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const { data, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', decoded.habitId)
+    .gte('logged_date', sevenDaysAgo)
+    .order('logged_date', { ascending: true });
+
+  if (error) return [];
+  return data || [];
+}
+
+// Invite collaborator (by email)
+export async function inviteCollaborator(habitId: string, email: string): Promise<HabitCollaborator> {
+  // Get user ID from email
+  const { data: users, error: userError } = await supabase.auth.admin?.listUsers() || { data: null, error: null };
+  if (!users) {
+    // For MVP: use a placeholder. In production, integrate with user lookup service
+    throw new Error('User lookup not available. Use accept-invite-link approach instead.');
+  }
+
+  const user = users.find((u) => u.email === email);
+  if (!user) throw new Error('User not found');
+
+  const { data, error } = await supabase
+    .from('habit_collaborators')
+    .insert({
+      habit_id: habitId,
+      collaborator_id: user.id,
+      invited_by: (await supabase.auth.getUser()).data.user?.id,
+      status: 'pending',
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Accept collaboration invite
+export async function acceptCollaboratorInvite(habitId: string): Promise<HabitCollaborator> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('habit_collaborators')
+    .update({ status: 'accepted', accepted_at: new Date().toISOString() })
+    .eq('habit_id', habitId)
+    .eq('collaborator_id', authUser.user.id)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get collaborators for habit
+export async function getCollaborators(habitId: string): Promise<HabitCollaborator[]> {
+  const { data, error } = await supabase
+    .from('habit_collaborators')
+    .select('*')
+    .eq('habit_id', habitId)
+    .eq('status', 'accepted')
+    .order('accepted_at', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Get leaderboard for a habit (all collaborators sorted by streak)
+export async function getHabitLeaderboard(habitId: string): Promise<LeaderboardEntry[]> {
+  // Get habit collaborators
+  const { data: collaborators, error: collabError } = await supabase
+    .from('habit_collaborators')
+    .select('collaborator_id')
+    .eq('habit_id', habitId)
+    .eq('status', 'accepted');
+
+  if (collabError) throw collabError;
+
+  // Get habit owner
+  const { data: habit, error: habitError } = await supabase.from('habits').select('user_id, name').eq('id', habitId).single();
+
+  if (habitError) throw habitError;
+
+  const userIds = [habit.user_id, ...(collaborators?.map((c) => c.collaborator_id) || [])];
+
+  // Get streaks for all users
+  const entries: LeaderboardEntry[] = [];
+  for (const userId of userIds) {
+    const { data: logs, error: logsError } = await supabase
+      .from('habit_logs')
+      .select('completed, logged_date')
+      .eq('habit_id', habitId)
+      .eq('user_id', userId)
+      .order('logged_date', { ascending: false });
+
+    if (!logsError && logs) {
+      const streakInfo = calculateStreaks(logs);
+
+      // Calculate week completion for this user
+      const today = new Date();
+      const weekAgo = new Date(today.getTime() - 6 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+      const { data: weekLogs } = await supabase
+        .from('habit_logs')
+        .select('completed')
+        .eq('habit_id', habitId)
+        .eq('user_id', userId)
+        .gte('logged_date', weekAgo)
+        .lte('logged_date', today.toISOString().split('T')[0]);
+
+      const weekCompleted = (weekLogs || []).filter((log) => log.completed).length;
+      const weekTotal = (weekLogs || []).length || 7;
+      const weekPct = Math.round((weekCompleted / weekTotal) * 100);
+
+      entries.push({
+        habit_id: habitId,
+        habit_name: habit.name || 'Unknown',
+        user_id: userId,
+        user_name: `User ${userId.slice(0, 8)}`, // Placeholder
+        current_streak: streakInfo.current_streak,
+        week_completion_pct: weekPct,
+        rank: 0,
+      });
+    }
+  }
+
+  // Sort by streak descending and assign ranks
+  return entries
+    .sort((a, b) => b.current_streak - a.current_streak)
+    .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+}
+
+// Add comment to habit
+export async function addComment(habitId: string, text: string): Promise<HabitComment> {
+  const { data, error } = await supabase
+    .from('habit_comments')
+    .insert({ habit_id: habitId, text })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get comments for habit
+export async function getComments(habitId: string): Promise<HabitComment[]> {
+  const { data, error } = await supabase
+    .from('habit_comments')
+    .select('*')
+    .eq('habit_id', habitId)
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Get activity feed (recent events from collaborators)
+export async function getActivityFeed(habitId?: string): Promise<ActivityFeedItem[]> {
+  let query = supabase.from('habit_comments').select('*');
+
+  if (habitId) {
+    query = query.eq('habit_id', habitId);
+  }
+
+  const { data: comments, error } = await query.order('created_at', { ascending: false }).limit(20);
+
+  if (error) throw error;
+
+  // Convert comments to activity feed items
+  return (comments || []).map((comment) => ({
+    id: comment.id,
+    type: 'comment' as const,
+    habit_id: comment.habit_id,
+    habit_name: 'Unknown', // Would need to join with habits table
+    user_id: comment.user_id,
+    user_name: `User ${comment.user_id.slice(0, 8)}`, // Placeholder
+    content: comment.text,
+    created_at: comment.created_at,
+  }));
+}
+
+// Update habit visibility
+export async function updateHabitVisibility(habitId: string, visibility: 'private' | 'public' | 'collaborators'): Promise<Habit> {
+  const { data, error } = await supabase
+    .from('habits')
+    .update({ visibility, is_public: visibility === 'public' })
+    .eq('id', habitId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
 }
