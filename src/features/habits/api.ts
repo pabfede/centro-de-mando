@@ -16,8 +16,13 @@ import type {
   UserProfile,
   InviteToken,
   Notification,
+  Badge,
+  HabitChallenge,
+  ChallengeParticipant,
+  HabitGoal,
+  AchievementShare,
 } from './types';
-import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison } from './stats';
+import { calculateStreaks, calculateWeeklyStatsDetail, calculateMonthlyStatsDetail, normalizeHabitsForComparison, calculateHealthScore, predictNextMilestone, calculateHabitCorrelations, compareMonthYoY } from './stats';
 import { generateShareToken, validateShareToken, getShareUrl } from './sharing';
 
 export async function listHabits(): Promise<Habit[]> {
@@ -815,4 +820,381 @@ export async function snoozeNotifications(until: Date): Promise<NotificationPref
   const { data: authUser } = await supabase.auth.getUser();
   if (!authUser.user) throw new Error('Not authenticated');
   return TaskScheduler.snoozeNotifications(authUser.user.id, until);
+}
+
+// ===== PHASE 9: ADVANCED ANALYTICS =====
+
+// Get habit health score
+export async function getHabitHealthScore(habitId: string): Promise<number> {
+  const { data: logs, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', habitId)
+    .order('logged_date', { ascending: true });
+
+  if (error) throw error;
+  return calculateHealthScore(logs || []);
+}
+
+// Get all habits health scores
+export async function getHealthScores(): Promise<Array<{ habit_id: string; habit_name: string; score: number }>> {
+  const habits = await listHabits();
+  const scores = await Promise.all(
+    habits.map(async (h) => {
+      const { data: logs } = await supabase.from('habit_logs').select('*').eq('habit_id', h.id);
+      return { habit_id: h.id, habit_name: h.name, score: calculateHealthScore(logs || []) };
+    })
+  );
+  return scores.sort((a, b) => b.score - a.score);
+}
+
+// Predict streak milestone
+export async function getStreakMilestonePrediction(habitId: string): Promise<{ days: number; milestone: number } | null> {
+  const { data: logs, error } = await supabase
+    .from('habit_logs')
+    .select('*')
+    .eq('habit_id', habitId)
+    .order('logged_date', { ascending: true });
+
+  if (error) return null;
+
+  const streak = calculateStreaks(logs || []);
+  return predictNextMilestone(logs || [], streak.current_streak);
+}
+
+// Get month-over-month comparison
+export async function getMonthComparisonYoY(habitId: string): Promise<{
+  currentPct: number;
+  lastYearPct: number;
+  improvement: number;
+}> {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const lastYear = year - 1;
+
+  const [currentMonth, lastYearMonth] = await Promise.all([
+    supabase
+      .from('habit_logs')
+      .select('*')
+      .eq('habit_id', habitId)
+      .gte('logged_date', `${year}-${String(month).padStart(2, '0')}-01`)
+      .lt('logged_date', `${year}-${String(month + 1).padStart(2, '0')}-01`),
+    supabase
+      .from('habit_logs')
+      .select('*')
+      .eq('habit_id', habitId)
+      .gte('logged_date', `${lastYear}-${String(month).padStart(2, '0')}-01`)
+      .lt('logged_date', `${lastYear}-${String(month + 1).padStart(2, '0')}-01`),
+  ]);
+
+  return compareMonthYoY(currentMonth.data || [], lastYearMonth.data || []);
+}
+
+// Get habit correlations
+export async function getHabitCorrelations(habitIds?: string[]): Promise<Array<{ habit_a: string; habit_b: string; correlation: number }>> {
+  const habits = habitIds
+    ? (await Promise.all(habitIds.map((id) => supabase.from('habits').select('*').eq('id', id).single()))).map((r) => r.data)
+    : await listHabits();
+
+  const habitsWithLogs = await Promise.all(
+    habits.map(async (h) => {
+      const { data: logs } = await supabase.from('habit_logs').select('*').eq('habit_id', h!.id);
+      return { habit: { id: h!.id, name: h!.name }, logs: logs || [] };
+    })
+  );
+
+  return calculateHabitCorrelations(habitsWithLogs);
+}
+
+// Get public leaderboard (global top habits)
+export async function getPublicLeaderboard(limit: number = 20): Promise<LeaderboardEntry[]> {
+  const { data: topHabits } = await supabase.rpc('get_top_habits_by_completion', { limit_count: limit });
+
+  if (!topHabits || topHabits.length === 0) return [];
+
+  const entries: LeaderboardEntry[] = topHabits.map((habit: any, idx: number) => ({
+    habit_id: habit.id,
+    habit_name: habit.name,
+    user_id: habit.user_id,
+    user_name: habit.user_name || `User ${habit.user_id.slice(0, 8)}`,
+    current_streak: habit.current_streak || 0,
+    week_completion_pct: habit.week_completion_pct || 0,
+    rank: idx + 1,
+  }));
+
+  return entries;
+}
+
+// ===== PHASE 9: CHALLENGES & BADGES =====
+
+// Create habit challenge
+export async function createChallenge(
+  habitId: string,
+  name: string,
+  description: string | null,
+  durationDays: number,
+  goalCompletionPct: number
+): Promise<HabitChallenge> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const startDate = new Date().toISOString().split('T')[0];
+  const endDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+  const { data, error } = await supabase
+    .from('habit_challenges')
+    .insert({
+      created_by: authUser.user.id,
+      habit_id: habitId,
+      name,
+      description,
+      start_date: startDate,
+      end_date: endDate,
+      goal_completion_pct: goalCompletionPct,
+      status: 'active',
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Join challenge
+export async function joinChallenge(challengeId: string): Promise<ChallengeParticipant> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('challenge_participants')
+    .insert({
+      challenge_id: challengeId,
+      user_id: authUser.user.id,
+      current_completion_pct: 0,
+      rank: 0,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get active challenges
+export async function getActiveChallenges(): Promise<HabitChallenge[]> {
+  const { data, error } = await supabase
+    .from('habit_challenges')
+    .select('*')
+    .eq('status', 'active')
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Get challenge participants
+export async function getChallengeParticipants(challengeId: string): Promise<ChallengeParticipant[]> {
+  const { data, error } = await supabase
+    .from('challenge_participants')
+    .select('*')
+    .eq('challenge_id', challengeId)
+    .order('rank', { ascending: true });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// Award badge
+export async function awardBadge(userId: string, badgeType: Badge['type'], habitId?: string): Promise<Badge> {
+  const { data, error } = await supabase
+    .from('badges')
+    .insert({
+      user_id: userId,
+      habit_id: habitId || null,
+      type: badgeType,
+      earned_at: new Date().toISOString(),
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get user badges
+export async function getUserBadges(): Promise<Badge[]> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('badges')
+    .select('*')
+    .eq('user_id', authUser.user.id)
+    .order('earned_at', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+// ===== PHASE 9: GOALS =====
+
+// Create habit goal
+export async function createHabitGoal(
+  habitId: string,
+  goalType: HabitGoal['goal_type'],
+  targetValue: number,
+  deadline?: string
+): Promise<HabitGoal> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('habit_goals')
+    .insert({
+      user_id: authUser.user.id,
+      habit_id: habitId,
+      goal_type: goalType,
+      target_value: targetValue,
+      target_unit: goalType === 'streak' ? 'days' : goalType === 'frequency' ? 'times_per_week' : 'percent',
+      deadline: deadline || null,
+      status: 'active',
+      progress: 0,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Get habit goals
+export async function getHabitGoals(habitId?: string): Promise<HabitGoal[]> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  let query = supabase.from('habit_goals').select('*').eq('user_id', authUser.user.id);
+
+  if (habitId) {
+    query = query.eq('habit_id', habitId);
+  }
+
+  const { data, error } = await query.order('created_at', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+// Update goal progress
+export async function updateGoalProgress(goalId: string, progress: number): Promise<HabitGoal> {
+  const { data, error } = await supabase
+    .from('habit_goals')
+    .update({ progress })
+    .eq('id', goalId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// Mark goal as completed
+export async function completeGoal(goalId: string): Promise<HabitGoal> {
+  const { data, error } = await supabase
+    .from('habit_goals')
+    .update({ status: 'completed', completed_at: new Date().toISOString() })
+    .eq('id', goalId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// ===== PHASE 9: ACHIEVEMENT SHARING =====
+
+// Share achievement
+export async function shareAchievement(
+  habitId: string,
+  shareType: AchievementShare['share_type'],
+  content: string,
+  imageUrl?: string
+): Promise<AchievementShare> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  const { data, error } = await supabase
+    .from('achievement_shares')
+    .insert({
+      user_id: authUser.user.id,
+      habit_id: habitId,
+      share_type: shareType,
+      content,
+      image_url: imageUrl || null,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+// ===== PHASE 9: BACKUP & EXPORT =====
+
+// Backup all habit data to Supabase storage
+export async function backupHabitData(): Promise<{ success: boolean; backup_id?: string; error?: string }> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  try {
+    const habits = await listHabits();
+    const backupData = {
+      user_id: authUser.user.id,
+      timestamp: new Date().toISOString(),
+      habits: await Promise.all(
+        habits.map(async (h) => {
+          const { data: logs } = await supabase.from('habit_logs').select('*').eq('habit_id', h.id);
+          const { data: goals } = await supabase.from('habit_goals').select('*').eq('habit_id', h.id);
+          return { ...h, logs: logs || [], goals: goals || [] };
+        })
+      ),
+    };
+
+    const filename = `habit-backup-${authUser.user.id}-${Date.now()}.json`;
+    const { error } = await supabase.storage
+      .from('backups')
+      .upload(filename, JSON.stringify(backupData), {
+        contentType: 'application/json',
+        upsert: false,
+      });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    return { success: true, backup_id: filename };
+  } catch (err) {
+    return { success: false, error: String(err) };
+  }
+}
+
+// Export annual habit summary (all months of current year)
+export async function exportAnnualSummary(year: number): Promise<string> {
+  const habits = await listHabits();
+  const summary: Record<string, any> = { year, habits: {} };
+
+  for (const habit of habits) {
+    const monthData: Record<number, any> = {};
+
+    for (let month = 1; month <= 12; month++) {
+      const monthStats = await getHabitMonthlyStats(habit.id, year, month);
+      monthData[month] = {
+        completion_pct: monthStats.month_completion_pct,
+        days_completed: monthStats.weeks.reduce((sum, w) => sum + w.days_completed, 0),
+      };
+    }
+
+    summary.habits[habit.name] = monthData;
+  }
+
+  return JSON.stringify(summary, null, 2);
 }

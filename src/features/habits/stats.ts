@@ -256,3 +256,113 @@ export function normalizeHabitsForComparison(
     };
   });
 }
+
+// Calculate habit health score (0-100) based on streak, consistency, recency
+export function calculateHealthScore(logs: HabitLog[]): number {
+  if (logs.length === 0) return 0;
+
+  const streaks = calculateStreaks(logs);
+  const weekStats = calculateWeeklyStatsDetail(logs);
+
+  // Streak component (40 points max): 1 point per day, capped at 40
+  const streakScore = Math.min(streaks.current_streak, 40);
+
+  // Consistency component (40 points): based on completion rate over 30 days
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+  const thirtyDayLogs = logs.filter((l) => new Date(l.logged_date) >= thirtyDaysAgo);
+  const completionRate = thirtyDayLogs.length > 0
+    ? (thirtyDayLogs.filter((l) => l.completed).length / thirtyDayLogs.length) * 40
+    : 0;
+
+  // Recency component (20 points): recently logged = higher score
+  const lastLogged = logs.length > 0 ? new Date(logs[logs.length - 1].logged_date) : null;
+  let recencyScore = 0;
+  if (lastLogged) {
+    const daysSinceLog = Math.floor((Date.now() - lastLogged.getTime()) / (1000 * 60 * 60 * 24));
+    if (daysSinceLog === 0) recencyScore = 20;
+    else if (daysSinceLog === 1) recencyScore = 15;
+    else if (daysSinceLog <= 7) recencyScore = 10;
+    else recencyScore = Math.max(0, 20 - daysSinceLog);
+  }
+
+  return Math.round(streakScore + completionRate + recencyScore);
+}
+
+// Predict when user will hit next milestone (simple linear projection)
+export function predictNextMilestone(logs: HabitLog[], currentStreak: number): { days: number; milestone: number } | null {
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+  const recentLogs = logs.filter((l) => new Date(l.logged_date) >= thirtyDaysAgo && l.completed);
+
+  if (recentLogs.length < 5) return null; // Not enough data
+
+  // Calculate daily completion rate over last 30 days
+  const completionRate = recentLogs.length / 30;
+
+  // Define milestones: 7, 14, 30, 50, 100, 365
+  const milestones = [7, 14, 30, 50, 100, 365];
+  const nextMilestone = milestones.find((m) => m > currentStreak);
+
+  if (!nextMilestone) return null;
+
+  // Days needed = (target - current) / daily_rate
+  const daysNeeded = Math.ceil((nextMilestone - currentStreak) / Math.max(completionRate, 0.5));
+
+  return { days: daysNeeded, milestone: nextMilestone };
+}
+
+// Find habits completed on same days (correlation)
+export function calculateHabitCorrelations(
+  habitsWithLogs: Array<{ habit: { id: string; name: string }; logs: HabitLog[] }>
+): Array<{ habit_a: string; habit_b: string; correlation: number }> {
+  if (habitsWithLogs.length < 2) return [];
+
+  const results: Array<{ habit_a: string; habit_b: string; correlation: number }> = [];
+
+  for (let i = 0; i < habitsWithLogs.length; i++) {
+    for (let j = i + 1; j < habitsWithLogs.length; j++) {
+      const logsA = habitsWithLogs[i].logs.filter((l) => l.completed).map((l) => l.logged_date);
+      const logsB = habitsWithLogs[j].logs.filter((l) => l.completed).map((l) => l.logged_date);
+
+      if (logsA.length === 0 || logsB.length === 0) continue;
+
+      // Count shared completion dates
+      const setB = new Set(logsB);
+      const sharedDays = logsA.filter((date) => setB.has(date)).length;
+
+      // Correlation = shared / union (Jaccard index)
+      const union = new Set([...logsA, ...logsB]).size;
+      const correlation = union > 0 ? Math.round((sharedDays / union) * 100) : 0;
+
+      if (correlation > 0) {
+        results.push({
+          habit_a: habitsWithLogs[i].habit.name,
+          habit_b: habitsWithLogs[j].habit.name,
+          correlation,
+        });
+      }
+    }
+  }
+
+  return results.sort((a, b) => b.correlation - a.correlation);
+}
+
+// Compare same month vs last year
+export function compareMonthYoY(currentMonthLogs: HabitLog[], lastYearLogs: HabitLog[]): {
+  currentPct: number;
+  lastYearPct: number;
+  improvement: number;
+} {
+  const currentCompleted = currentMonthLogs.filter((l) => l.completed).length;
+  const currentTotal = currentMonthLogs.length || 1;
+  const currentPct = Math.round((currentCompleted / currentTotal) * 100);
+
+  const lastYearCompleted = lastYearLogs.filter((l) => l.completed).length;
+  const lastYearTotal = lastYearLogs.length || 1;
+  const lastYearPct = Math.round((lastYearCompleted / lastYearTotal) * 100);
+
+  const improvement = currentPct - lastYearPct;
+
+  return { currentPct, lastYearPct, improvement };
+}

@@ -155,3 +155,61 @@ export interface Notification {
   read_at: string | null;
   created_at: string;
 }
+
+export interface Badge {
+  id: string;
+  user_id: string;
+  habit_id: string | null;
+  type: 'streak_7' | 'streak_30' | 'streak_100' | 'perfect_week' | 'social_butterfly' | 'comeback';
+  earned_at: string;
+  created_at: string;
+}
+
+export interface HabitChallenge {
+  id: string;
+  created_by: string;
+  name: string;
+  description: string | null;
+  habit_id: string;
+  start_date: string;
+  end_date: string;
+  goal_completion_pct: number;
+  status: 'active' | 'completed' | 'cancelled';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChallengeParticipant {
+  id: string;
+  challenge_id: string;
+  user_id: string;
+  joined_at: string;
+  current_completion_pct: number;
+  rank: number;
+}
+
+export interface HabitGoal {
+  id: string;
+  user_id: string;
+  habit_id: string;
+  goal_type: 'streak' | 'frequency' | 'completion_rate';
+  target_value: number;
+  target_unit: 'days' | 'times_per_week' | 'percent';
+  deadline: string | null;
+  status: 'active' | 'completed' | 'failed' | 'paused';
+  progress: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface AchievementShare {
+  id: string;
+  user_id: string;
+  habit_id: string;
+  share_type: 'streak_milestone' | 'goal_complete' | 'leaderboard_first' | 'challenge_won';
+  content: string;
+  image_url: string | null;
+  shared_at: string;
+  created_at: string;
+}
