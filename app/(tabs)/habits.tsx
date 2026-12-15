@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -23,6 +23,8 @@ import {
   getHabitMonthlyStats,
   compareHabits,
   checkAndSendMilestoneNotifications,
+  toggleSaveHabit,
+  getSavedHabits,
 } from '../../src/features/habits/api';
 import type { HabitWithTodayLog, WeeklyStats, StreakInfo, WeeklyStatsDetail, MonthlyStatsDetail, HabitComparisonResult } from '../../src/features/habits/types';
 import { StreakBadge } from '../../src/components/StreakBadge';
@@ -30,6 +32,7 @@ import { HeatmapCard } from '../../src/components/HeatmapCard';
 import { MonthlyCalendar } from '../../src/components/MonthlyCalendar';
 import { HabitComparison } from '../../src/components/HabitComparison';
 import { ExportModal } from '../../src/components/ExportModal';
+import { SyncStatus } from '../../src/components/SyncStatus';
 import { usePushNotifications } from '../../src/hooks/usePushNotifications';
 
 export default function HabitsScreen() {
@@ -41,6 +44,7 @@ export default function HabitsScreen() {
   const [addingHabit, setAddingHabit] = useState(false);
   const [newHabitName, setNewHabitName] = useState('');
   const [showStats, setShowStats] = useState(false);
+  const [showReadingList, setShowReadingList] = useState(false);
   const [statsTab, setStatsTab] = useState<'weekly' | 'monthly' | 'comparison'>('weekly');
   const [selectedHabitIdForStats, setSelectedHabitIdForStats] = useState<string | null>(null);
   const [currentMonth, setCurrentMonth] = useState(() => {
@@ -48,6 +52,7 @@ export default function HabitsScreen() {
     return { year: now.getFullYear(), month: now.getMonth() + 1 };
   });
   const [showExportModal, setShowExportModal] = useState(false);
+  const [syncStatus, setSyncStatus] = useState({ syncing: false, isOnline: true });
 
   // Push notifications setup
   const { requestPermissionAndRegister } = usePushNotifications();
@@ -55,6 +60,19 @@ export default function HabitsScreen() {
   const { data: habits = [], isLoading } = useQuery({
     queryKey: ['habits_with_logs'],
     queryFn: getHabitsWithTodayLogs,
+  });
+
+  const { data: savedHabits = [] } = useQuery({
+    queryKey: ['saved_habits'],
+    queryFn: getSavedHabits,
+  });
+
+  // Save habit mutation
+  const saveHabitMutation = useMutation({
+    mutationFn: (data: { habitId: string; save: boolean }) => toggleSaveHabit(data.habitId, data.save),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['habits_with_logs', 'saved_habits'] });
+    },
   });
 
   const { data: weeklyStats = {} } = useQuery({
@@ -146,6 +164,7 @@ export default function HabitsScreen() {
     const weekPct = (weeklyStats as Record<string, number>)[habit.id] ?? 0;
     const streak = (streaks as Record<string, StreakInfo>)[habit.id];
     const fadeAnim = fadeAnims[idx] || new Animated.Value(1);
+    const isSaved = (habit as any).is_saved ?? false;
 
     return (
       <Animated.View key={habit.id} style={[{ opacity: fadeAnim }, { marginBottom: 12 }]}>
@@ -166,12 +185,20 @@ export default function HabitsScreen() {
                 </View>
               )}
             </View>
-            <Pressable
-              onPress={() => handleToggleLog(habit.id, isCompleted)}
-              style={[styles.checkbox, isCompleted && styles.checkboxChecked]}
-            >
-              <Text style={styles.checkboxText}>{isCompleted ? '✓' : ''}</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <Pressable
+                onPress={() => saveHabitMutation.mutate({ habitId: habit.id, save: !isSaved })}
+                style={styles.saveButton}
+              >
+                <Text style={styles.saveButtonText}>{isSaved ? '✓' : '♡'}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleToggleLog(habit.id, isCompleted)}
+                style={[styles.checkbox, isCompleted && styles.checkboxChecked]}
+              >
+                <Text style={styles.checkboxText}>{isCompleted ? '✓' : ''}</Text>
+              </Pressable>
+            </View>
           </View>
           <View style={styles.barContainer}>
             <View style={[styles.bar, { width: `${weekPct}%` }]} />
@@ -209,17 +236,34 @@ export default function HabitsScreen() {
         </Pressable>
       </View>
 
-      {/* Tabs for toggling between habits and statistics */}
+      <SyncStatus isOnline={syncStatus.isOnline} syncing={syncStatus.syncing} failedCount={0} />
+
+      {/* Tabs for toggling between habits, reading list, and statistics */}
       <View style={styles.tabsContainer}>
         <Pressable
-          onPress={() => setShowStats(false)}
-          style={[styles.tab, !showStats ? styles.tabActive : styles.tabInactive]}
+          onPress={() => {
+            setShowStats(false);
+            setShowReadingList(false);
+          }}
+          style={[styles.tab, !showStats && !showReadingList ? styles.tabActive : styles.tabInactive]}
         >
-          <Text style={[styles.tabText, !showStats ? styles.tabTextActive : {}]}>Mis Hábitos</Text>
+          <Text style={[styles.tabText, !showStats && !showReadingList ? styles.tabTextActive : {}]}>Mis Hábitos</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setShowStats(false);
+            setShowReadingList(true);
+          }}
+          style={[styles.tab, showReadingList ? styles.tabActive : styles.tabInactive]}
+        >
+          <Text style={[styles.tabText, showReadingList ? styles.tabTextActive : {}]}>
+            Lectura ({savedHabits.length})
+          </Text>
         </Pressable>
         <Pressable
           onPress={() => {
             setShowStats(true);
+            setShowReadingList(false);
             if (!selectedHabitIdForStats && habits.length > 0) {
               setSelectedHabitIdForStats(habits[0].id);
             }
@@ -230,8 +274,18 @@ export default function HabitsScreen() {
         </Pressable>
       </View>
 
-      {/* Main content - either habits list or statistics */}
-      {!showStats ? (
+      {/* Main content - habits, reading list, or statistics */}
+      {showReadingList ? (
+        <>
+          {savedHabits.length === 0 ? (
+            <Text style={styles.empty}>No hay hábitos guardados. ♡ algunos para tu lista de lectura</Text>
+          ) : (
+            <View style={isDesktop ? styles.gridDesktop : isTablet ? styles.gridTablet : styles.gridMobile}>
+              {savedHabits.map((h, idx) => renderHabitCard(h as HabitWithTodayLog, idx))}
+            </View>
+          )}
+        </>
+      ) : !showStats ? (
         <>
           {habits.length === 0 ? (
             <Text style={styles.empty}>Comienza añadiendo tu primer hábito</Text>
@@ -531,4 +585,15 @@ const styles = StyleSheet.create({
   },
   addButton: { marginTop: 16, paddingVertical: 12, paddingHorizontal: 16, minHeight: 48 },
   addButtonText: { color: '#2563eb', fontSize: 16, fontWeight: '600' },
+
+  saveButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#d1d5db',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  saveButtonText: { color: '#dc2626', fontSize: 18, fontWeight: '600' },
 });

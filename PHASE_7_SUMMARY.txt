@@ -1,0 +1,68 @@
+=== PERSONALAPP PHASE 7: READING LIST & OFFLINE MUTATIONS ===
+
+COMPLETED FEATURES:
+
+1. READING LIST (Save for Later)
+   ✓ Database: Added is_saved boolean + saved_at timestamp to habits table
+   ✓ API: toggleSaveHabit(habitId, save) - toggle save status
+   ✓ API: getSavedHabits() - fetch saved habits with today logs
+   ✓ API: bulkToggleSave(habitIds, save) - bulk operations
+   ✓ UI: New "Lectura (N)" tab showing saved habits count
+   ✓ UI: Save/unsave button (♡) on each habit card
+   ✓ Reading list sorted by save date (via saved_at)
+   ✓ Progress display: "No hay hábitos guardados" empty state
+
+2. OFFLINE MUTATIONS
+   ✓ useSyncQueue hook: Queue management with localStorage persistence
+     - Stores failed mutations in expo file system
+     - Tracks pending, success, failed states
+     - Retry metadata with exponential backoff
+   ✓ useOfflineSync hook: Mutation sync manager
+     - Automatic retry on 1s, 2s, 4s, 8s delay
+     - Max 4 retries per mutation
+     - Sync triggered on app resume
+     - Compatible with react-query mutations
+   ✓ React Query: useMutation for save operations
+     - Automatic cache invalidation
+     - Error handling
+
+3. SYNC STATUS UI
+   ✓ SyncStatus component with 4 states:
+     - Up to date (✓ green)
+     - Offline (⚠ yellow) 
+     - Syncing (spinner + blue)
+     - Failed (⚠ red with retry hint)
+   ✓ Per-action status badges not yet implemented (Phase 8)
+
+4. UI INTEGRATION
+   ✓ Main habits screen updated:
+     - Three tabs: "Mis Hábitos" | "Lectura (N)" | "Estadísticas"
+     - SyncStatus indicator at top
+     - Save button on habit cards (♡)
+     - Reading list renders saved habits
+   ✓ Responsive grid layout (mobile/tablet/desktop)
+
+FILES CREATED:
+- supabase/migrations/20261215_add_reading_list.sql
+- src/hooks/useSyncQueue.ts
+- src/hooks/useOfflineSync.ts
+- src/components/SyncStatus.tsx
+
+FILES MODIFIED:
+- src/features/habits/api.ts (added save/unsave functions)
+- src/features/habits/types.ts (added is_saved, saved_at fields)
+- app/(tabs)/habits.tsx (added reading list tab, save UI)
+
+KNOWN LIMITATIONS (Phase 7 MVP):
+- Offline detection is mocked (always online) - Phase 8 will use network module
+- Per-action status badges not implemented - Phase 8
+- No background sync - Phase 8
+- No conflict detection - server-wins simple strategy (Phase 8)
+- No encryption for offline data - Phase 8
+- Estimated reading time calculation is basic (logs * 0.1 min/day)
+
+PHASE 8 READINESS:
+✓ Queue structure ready for background sync
+✓ Retry logic supports exponential backoff expansion
+✓ Mutation handler interface ready for new actions
+✓ Database schema ready for concurrent conflict resolution

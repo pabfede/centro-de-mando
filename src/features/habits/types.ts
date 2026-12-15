@@ -10,6 +10,8 @@ export interface Habit {
   streak_count: number;
   visibility?: HabitVisibility;
   is_public?: boolean;
+  is_saved?: boolean;
+  saved_at?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -740,4 +740,39 @@ export async function checkAndSendMilestoneNotifications(habitId: string) {
     console.error('Failed to check milestones:', err);
   }
 }
+
+// ===== PHASE 7: READING LIST & OFFLINE MUTATIONS =====
+
+export async function getSavedHabits(): Promise<HabitWithTodayLog[]> {
+  const habits = await getHabitsWithTodayLogs();
+  return habits.filter((h) => (h as any).is_saved);
+}
+
+export async function toggleSaveHabit(habitId: string, save: boolean): Promise<Habit> {
+  const { data, error } = await supabase
+    .from('habits')
+    .update({ is_saved: save, saved_at: save ? new Date().toISOString() : null })
+    .eq('id', habitId)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}
+
+export async function bulkToggleSave(habitIds: string[], save: boolean): Promise<void> {
+  const { error } = await supabase
+    .from('habits')
+    .update({ is_saved: save, saved_at: save ? new Date().toISOString() : null })
+    .in('id', habitIds);
+
+  if (error) throw error;
+}
+
+// Estimate reading time based on average log frequency (simple calc)
+export function estimateReadingTime(logsCount: number, days: number): number {
+  if (logsCount === 0 || days === 0) return 0;
+  const avgLogsPerDay = logsCount / days;
+  // 1 min per log on average
+  return Math.ceil(avgLogsPerDay * 1 * days * 0.1);
 }
