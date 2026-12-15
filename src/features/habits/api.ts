@@ -776,3 +776,43 @@ export function estimateReadingTime(logsCount: number, days: number): number {
   // 1 min per log on average
   return Math.ceil(avgLogsPerDay * 1 * days * 0.1);
 }
+
+// ===== PHASE 8: BACKGROUND SYNC & NOTIFICATIONS =====
+
+import { TaskScheduler, BackgroundJob, NotificationPreferences } from '../../services/task-scheduler';
+
+export async function getBackgroundJobs(): Promise<BackgroundJob[]> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+  return TaskScheduler.getScheduledJobs(authUser.user.id);
+}
+
+export async function createBackgroundJob(action: 'sync_queue' | 'update_stats' | 'send_weekly_summary' | 'send_monthly_report', scheduledTime: Date, habitId?: string): Promise<BackgroundJob> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+  return TaskScheduler.scheduleJob(authUser.user.id, action, scheduledTime, habitId);
+}
+
+export async function getNotificationPreferences(): Promise<NotificationPreferences | null> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+  return TaskScheduler.getNotificationPreferences(authUser.user.id);
+}
+
+export async function updateNotificationPreferences(prefs: Partial<Omit<NotificationPreferences, 'id' | 'user_id' | 'created_at' | 'updated_at'>>): Promise<NotificationPreferences> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+
+  let existing = await TaskScheduler.getNotificationPreferences(authUser.user.id);
+  if (!existing) {
+    existing = await TaskScheduler.createNotificationPreferences(authUser.user.id);
+  }
+
+  return TaskScheduler.updateNotificationPreferences(authUser.user.id, prefs);
+}
+
+export async function snoozeNotifications(until: Date): Promise<NotificationPreferences> {
+  const { data: authUser } = await supabase.auth.getUser();
+  if (!authUser.user) throw new Error('Not authenticated');
+  return TaskScheduler.snoozeNotifications(authUser.user.id, until);
+}
